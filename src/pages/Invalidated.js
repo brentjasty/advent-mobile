@@ -1,4 +1,6 @@
 // src/pages/Invalidated.js
+// FULLY UPDATED TO MATCH FINAL DASHBOARD.JS STATUS/REASON LOGIC
+
 import React, { useEffect, useMemo, useState } from "react";
 import Sidebar from "../components/Sidebar";
 import { db } from "../firebase/firebaseConfig";
@@ -19,108 +21,84 @@ export default function Invalidated() {
   const [currentEvent, setCurrentEvent] = useState(null);
   const [selectedEvent, setSelectedEvent] = useState("All");
 
-  // users only used to enrich names/IDs/emails
   const [users, setUsers] = useState([]);
 
-  // latest log per (event + user)
   const [latestLogs, setLatestLogs] = useState([]);
 
-  // absents derived from logs only
+  // Only contains TRUE absents (hard absents only)
   const [absents, setAbsents] = useState([]);
   const [filtered, setFiltered] = useState([]);
 
   const [search, setSearch] = useState("");
 
-  /* -------------------------------------------
-     HELPERS: STATUS + REASON
-     ABSENT WHEN (latest log):
-       - LATE (status === "late" or reason === "late")
-       - Outside too long (reason === "outside_timeout")
-       - Connection lost too long (status === "system_invalidated")
-       - Optional synthetic: no_record / explicit absent
-  ------------------------------------------- */
-  const isAbsentStatus = (log) => {
+  /* ---------------------------------------------------
+    HARD ABSENT RULES (must match Dashboard.js EXACTLY)
+    HARD ABSENT WHEN:
+    - status === "late"                  → Late (ABSENT)
+    - reason === "late"
+    - reason === "outside_timeout"      → Away too long (ABSENT)
+    - status === "system_invalidated"   → Connection Lost (ABSENT)
+    - reason === "connection_lost"
+    - status === "absent"               → legacy support
+    - invalidated + reason missing      → treat as ABSENT (safety)
+  --------------------------------------------------- */
+
+  const isHardAbsent = (log) => {
     const status = (log.status || "").toLowerCase();
     const reason = (log.reason || "").toLowerCase();
 
-    // validated → PRESENT
     if (status === "validated") return false;
 
-    // LATE = ABSENT
+    // late = absent
     if (status === "late" || reason === "late") return true;
 
-    // Away for too long outside (ABSENT)
+    // away too long
     if (reason === "outside_timeout") return true;
 
-    // Connection lost too long → system invalidated (ABSENT)
-    // We treat ANY system_invalidated as connection-lost ABSENT
+    // system invalidated (connection lost too long)
     if (status === "system_invalidated") return true;
+    if (reason === "connection_lost") return true;
 
-    // synthetic "absent" or no-record from older data
+    // legacy absent or missing reason after invalidation
     if (status === "absent") return true;
-    if (!status && reason === "no_record") return true;
 
-    // Outside event but can still validate → NOT ABSENT
-    if (status === "invalidated" && reason === "outside_venue") {
-      return false;
-    }
+    // plain invalidated with no reason → hard absent safety
+    if (status === "invalidated" && !reason) return true;
 
-    // Temporary connection lost (connection_lost_temp) → NOT ABSENT
-    if (status === "invalidated" && reason === "connection_lost_temp") {
-      return false;
-    }
-
-    // 🛟 SAFETY: plain invalidated with empty reason
-    // In your flow this usually means the student ended up ABSENT
-    // (e.g., away for too long and the reason was cleared later).
-    if (status === "invalidated" && !reason) {
-      return true; // treat as ABSENT (will show "Away for too long")
-    }
-
-    // default: not absent
+    // NOT HARD ABSENT:
+    // - outside_venue (can still validate)
+    // - connection_lost_temp (temporary)
     return false;
   };
 
+  /* ---------------------------------------------------
+    STATUS REASON LABELS
+    (Matches FINAL Dashboard.js)
+  --------------------------------------------------- */
   const getReasonLabel = (log) => {
     const status = (log.status || "").toLowerCase();
     const reason = (log.reason || "").toLowerCase();
 
-    // Did not join at all / legacy absent
-    if (status === "absent" && reason === "no_record") {
-      return "Did not join / no attendance";
-    }
+    if (reason === "late" || status === "late") return "Late (ABSENT)";
+    if (reason === "outside_timeout") return "Away for too long (ABSENT)";
 
-    // LATE
-    if (reason === "late" || status === "late") {
-      return "Late (ABSENT)";
-    }
-
-    // Away too long outside
-    if (reason === "outside_timeout") {
-      return "Away for too long";
-    }
-
-    // Connection Lost (ABSENT)
-    if (
-      status === "system_invalidated" || // any final system invalidated
-      reason === "connection_lost" || // explicit reason
-      reason === "offline_timeout"
-    ) {
+    if (status === "system_invalidated" || reason === "connection_lost") {
       return "Connection Lost (ABSENT)";
     }
 
-    // If it's invalidated with empty reason, we still want a message.
-    if (status === "invalidated" && !reason) {
-      return "Away for too long";
+    if (status === "absent" && reason === "no_record") {
+      return "Did not join / No record";
     }
 
-    // Fallback → generic absent
+    // plain invalidated + no reason → treat as away too long
+    if (status === "invalidated" && !reason) return "Away for too long (ABSENT)";
+
     return "Absent";
   };
 
-  /* -------------------------------------------
-     LOAD EVENTS + CURRENT EVENT
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    LOAD EVENTS + CURRENT EVENT
+  --------------------------------------------------- */
   useEffect(() => {
     async function loadEvents() {
       const snap = await getDocs(collection(db, "events"));
@@ -132,7 +110,7 @@ export default function Invalidated() {
     }
     loadEvents();
 
-    // Load current event & auto-select it
+    // auto select current event
     const qRef = query(
       collection(db, "events"),
       where("isCurrent", "==", true),
@@ -153,25 +131,21 @@ export default function Invalidated() {
     return () => unsub();
   }, []);
 
-  /* -------------------------------------------
-     LOAD ALL USERS (for name/ID lookup)
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    LOAD USERS (for name / ID / email mapping)
+  --------------------------------------------------- */
   useEffect(() => {
     async function loadUsers() {
       const snap = await getDocs(collection(db, "users"));
-      const list = snap.docs.map((d) => ({
-        id: d.id,
-        ...d.data(),
-      }));
+      const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
       setUsers(list);
     }
     loadUsers();
   }, []);
 
-  /* -------------------------------------------
-     REAL-TIME ATTENDANCE LOGS
-     (latest log per event+user)
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    REALTIME: Latest log per user per event
+  --------------------------------------------------- */
   useEffect(() => {
     const qRef = query(
       collection(db, "attendanceLogs"),
@@ -184,10 +158,9 @@ export default function Invalidated() {
       snap.docs.forEach((docSnap) => {
         const data = docSnap.data();
         const eventId = data.eventId || "none";
-        const userKey = data.userId || data.studentID || "anonymous";
+        const userKey = data.userId || data.studentID || "unknown";
         const key = `${eventId}_${userKey}`;
 
-        // First time we see this key (ordered desc → latest first)
         if (!latestMap.has(key)) {
           latestMap.set(key, { id: docSnap.id, ...data });
         }
@@ -199,46 +172,45 @@ export default function Invalidated() {
     return () => unsub();
   }, []);
 
-  /* -------------------------------------------
-     COMPUTE ABSENT LIST (from logs only)
-     - ALL: all logs whose latest status is absent
-     - Specific event: logs where eventId === selectedEvent AND absent
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    COMPUTE HARD ABSENTS
+  --------------------------------------------------- */
   useEffect(() => {
-    if (!latestLogs || latestLogs.length === 0) {
+    if (!latestLogs.length) {
       setAbsents([]);
       return;
     }
 
-    // user map for enrichment
     const userMap = new Map();
-    users.forEach((u) => {
-      userMap.set(u.id, u);
-    });
+    users.forEach((u) => userMap.set(u.id, u));
 
-    const results = [];
+    const list = [];
 
     latestLogs.forEach((log) => {
-      if (!isAbsentStatus(log)) return;
+      // Skip NON-ABSENTS
+      if (!isHardAbsent(log)) return;
 
-      // Filter by selected event
+      // Filter by event selection
       if (selectedEvent !== "All" && log.eventId !== selectedEvent) return;
 
-      const u = log.userId ? userMap.get(log.userId) : null;
+      const userDoc = log.userId ? userMap.get(log.userId) : null;
 
       const studentID =
-        log.studentID || u?.idNumber || u?.studentID || "—";
+        log.studentID ||
+        userDoc?.idNumber ||
+        userDoc?.studentID ||
+        "—";
 
       const studentName =
         log.studentName ||
-        u?.displayName ||
-        `${u?.firstName ?? ""} ${u?.surname ?? ""}`.trim() ||
-        u?.fullName ||
+        userDoc?.displayName ||
+        `${userDoc?.firstName ?? ""} ${userDoc?.surname ?? ""}`.trim() ||
+        userDoc?.fullName ||
         "User";
 
-      const email = log.email || u?.email || "—";
+      const email = log.email || userDoc?.email || "—";
 
-      results.push({
+      list.push({
         ...log,
         studentID,
         studentName,
@@ -246,18 +218,19 @@ export default function Invalidated() {
       });
     });
 
-    setAbsents(results);
+    setAbsents(list);
   }, [selectedEvent, latestLogs, users]);
 
-  /* -------------------------------------------
-     FORMAT DATE (PH TIME)
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    PH DATE FORMAT
+  --------------------------------------------------- */
   const fmtDate = (ts) => {
     if (!ts) return "—";
     const date = ts.seconds ? new Date(ts.seconds * 1000) : new Date(ts);
+
     try {
       return new Intl.DateTimeFormat("en-PH", {
-        month: "short",
+        month: "long",
         day: "numeric",
         year: "numeric",
         hour: "numeric",
@@ -266,30 +239,23 @@ export default function Invalidated() {
         timeZone: "Asia/Manila",
       }).format(date);
     } catch {
-      return date.toLocaleString("en-US", {
-        month: "short",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      });
+      return date.toLocaleString();
     }
   };
 
-  /* -------------------------------------------
-     FILTERING (search)
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    SEARCH FILTER
+  --------------------------------------------------- */
   useEffect(() => {
     let results = absents;
 
     const term = search.toLowerCase();
     if (term) {
       results = results.filter(
-        (u) =>
-          u.studentID?.toLowerCase().includes(term) ||
-          u.studentName?.toLowerCase().includes(term) ||
-          (u.email || "—")?.toLowerCase().includes(term)
+        (l) =>
+          l.studentID?.toLowerCase().includes(term) ||
+          l.studentName?.toLowerCase().includes(term) ||
+          (l.email || "—")?.toLowerCase().includes(term)
       );
     }
 
@@ -298,9 +264,9 @@ export default function Invalidated() {
 
   const count = useMemo(() => filtered.length, [filtered]);
 
-  /* -------------------------------------------
-     DROPDOWN OPTIONS
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    EVENT DROPDOWN OPTIONS
+  --------------------------------------------------- */
   const eventOptions = [];
 
   if (currentEvent) {
@@ -319,9 +285,9 @@ export default function Invalidated() {
     }
   });
 
-  /* -------------------------------------------
-     UI
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    UI
+  --------------------------------------------------- */
   return (
     <div className="flex h-screen bg-gray-100 font-poppins">
       <Sidebar />
@@ -332,17 +298,18 @@ export default function Invalidated() {
           <h1 className="text-3xl font-semibold text-gray-800">
             Absent Students
           </h1>
+
           <p className="text-red-600 font-semibold text-lg">
             Total: <span className="text-gray-800">{count}</span>
           </p>
         </div>
 
         {/* FILTERS */}
-        <div className="flex flex-col md:flex-row md:items-center md:gap-4 mb-6">
+        <div className="flex flex-col md:flex-row gap-4 mb-6">
           <select
             value={selectedEvent}
             onChange={(e) => setSelectedEvent(e.target.value)}
-            className="px-4 py-3 rounded-lg border bg-white text-gray-700 w-full md:w-1/3"
+            className="px-4 py-3 rounded-lg border bg-white"
           >
             {eventOptions.map((ev) => (
               <option
@@ -360,7 +327,7 @@ export default function Invalidated() {
             placeholder="Search Student ID, Name, or Email..."
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            className="px-4 py-3 rounded-lg border bg-white focus:ring-yellow-400 w-full mt-4 md:mt-0"
+            className="px-4 py-3 rounded-lg border bg-white flex-1"
           />
         </div>
 
@@ -376,7 +343,7 @@ export default function Invalidated() {
                 <th className="px-6 py-3 text-left">Student Name</th>
                 <th className="px-6 py-3 text-left">Email</th>
                 <th className="px-6 py-3 text-left">Last Updated</th>
-                <th className="px-6 py-3 text-left">Status</th>
+                <th className="px-6 py-3 text-left">Reason</th>
               </tr>
             </thead>
 
@@ -385,16 +352,17 @@ export default function Invalidated() {
                 filtered.map((u) => (
                   <tr key={u.id} className="border-t hover:bg-gray-50">
                     {selectedEvent === "All" && (
-                      <td className="px-6 py-3 text-sm text-gray-700">
+                      <td className="px-6 py-3 text-sm">
                         {events.find((e) => e.id === u.eventId)?.title || "—"}
                       </td>
                     )}
                     <td className="px-6 py-3 text-sm">{u.studentID}</td>
                     <td className="px-6 py-3 text-sm">{u.studentName}</td>
-                    <td className="px-6 py-3 text-sm">{u.email || "—"}</td>
+                    <td className="px-6 py-3 text-sm">{u.email}</td>
                     <td className="px-6 py-3 text-sm">
                       {fmtDate(u.timestamp)}
                     </td>
+
                     <td className="px-6 py-3">
                       <span className="px-3 py-1 text-xs font-semibold rounded-full bg-red-100 text-red-700">
                         ABSENT
@@ -411,7 +379,7 @@ export default function Invalidated() {
                     colSpan={selectedEvent === "All" ? 6 : 5}
                     className="px-6 py-10 text-center text-gray-500 italic"
                   >
-                    No absent students found for this selection.
+                    No absent students found for this event.
                   </td>
                 </tr>
               )}
@@ -420,11 +388,9 @@ export default function Invalidated() {
         </div>
 
         <p className="text-xs text-gray-400 mt-4">
-          * Shows students marked as{" "}
-          <span className="font-semibold">ABSENT</span> based on their latest
-          attendance log (late, away for too long, or connection lost too
-          long). Being temporarily outside the event or having a temporary
-          connection issue does NOT appear here.
+          * This list shows ONLY hard ABSENT students: Late, Connection Lost,
+          and Away Too Long. Temporary invalidations (outside venue or temp
+          connection lost) do NOT appear here.
         </p>
       </div>
     </div>

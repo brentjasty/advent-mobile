@@ -1,3 +1,6 @@
+// src/pages/Validated.js
+// FULLY UPDATED TO MATCH FINAL DASHBOARD.JS LOGIC (STRICT VALIDATION)
+
 import React, { useEffect, useMemo, useState } from "react";
 import Sidebar from "../components/Sidebar";
 import { db } from "../firebase/firebaseConfig";
@@ -23,9 +26,9 @@ export default function Validated() {
 
   const [search, setSearch] = useState("");
 
-  /* -------------------------------------------
-     LOAD EVENTS + CURRENT EVENT
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    LOAD EVENTS + AUTO SELECT CURRENT EVENT
+  --------------------------------------------------- */
   useEffect(() => {
     async function loadEvents() {
       const snap = await getDocs(collection(db, "events"));
@@ -48,7 +51,7 @@ export default function Validated() {
         const d = snap.docs[0];
         const ce = { id: d.id, title: d.data().title };
         setCurrentEvent(ce);
-        setSelectedEvent(ce.id); // ⭐ Auto-select current event
+        setSelectedEvent(ce.id);
       } else {
         setSelectedEvent("All");
       }
@@ -57,22 +60,21 @@ export default function Validated() {
     return () => unsub();
   }, []);
 
-  /* -------------------------------------------
-     HELPERS
-     PRESENT ONLY WHEN:
-       - latest status is strictly "validated"
-     (late, outside_timeout, system_invalidated, etc. = NOT present)
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    PRESENT LOGIC:
+    A student is PRESENT ONLY IF:
+      status === "validated"
+    ALL other states (late, invalidated, system_invalidated)
+    are NOT present.
+  --------------------------------------------------- */
   const isPresentStatus = (log) => {
-    const status = (log.status || "").toLowerCase();
-    return status === "validated";
+    return (log.status || "").toLowerCase() === "validated";
   };
 
-  /* -------------------------------------------
-     REAL-TIME PRESENT STUDENTS (LATEST ONLY)
-     - Latest log per (event + user)
-     - Present = status "validated" ONLY
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    REALTIME: LATEST LOG PER STUDENT PER EVENT
+    (GET ONLY VALIDATED ONES)
+  --------------------------------------------------- */
   useEffect(() => {
     const qRef = query(
       collection(db, "attendanceLogs"),
@@ -82,30 +84,29 @@ export default function Validated() {
     const unsub = onSnapshot(qRef, async (snap) => {
       const latestMap = new Map();
 
-      // latest per (event + user)
-      for (const docSnap of snap.docs) {
+      snap.docs.forEach((docSnap) => {
         const data = docSnap.data();
 
         const eventId = data.eventId || "none";
-        const userKey = data.userId || data.studentID || "anonymous"; // align with Invalidated.js
+        const userKey = data.userId || data.studentID || "anonymous";
         const key = `${eventId}_${userKey}`;
 
-        // Keep only FIRST (latest, because ordered desc)
         if (!latestMap.has(key)) {
           latestMap.set(key, { id: docSnap.id, ...data });
         }
-      }
+      });
 
-      // PRESENT ONLY: latest status must be strictly "validated"
-      const validList = Array.from(latestMap.values()).filter((d) =>
+      // Filter PRESENT ONLY
+      const presents = Array.from(latestMap.values()).filter((d) =>
         isPresentStatus(d)
       );
 
-      // Merge USERS data for nicer display
-      const finalList = await Promise.all(
-        validList.map(async (d) => {
+      // Merge user data for display
+      const enriched = await Promise.all(
+        presents.map(async (d) => {
           let studentID = d.studentID || "—";
           let studentName = d.studentName || "—";
+          let email = d.email || "—";
 
           if (d.userId) {
             try {
@@ -114,49 +115,56 @@ export default function Validated() {
 
               if (snap.exists()) {
                 const ud = snap.data();
-
                 studentID = ud.idNumber || ud.studentID || studentID;
 
                 studentName =
-                  ud.displayName ??
-                  `${ud.firstName ?? ""} ${ud.surname ?? ""}`.trim() ??
-                  ud.fullName ??
-                  "User";
+                  ud.displayName ||
+                  `${ud.firstName ?? ""} ${ud.surname ?? ""}`.trim() ||
+                  ud.fullName ||
+                  studentName;
+
+                email = ud.email || email;
               }
             } catch {
-              // ignore user lookup errors
+              // continue
             }
           }
 
-          return { ...d, studentID, studentName };
+          return { ...d, studentID, studentName, email };
         })
       );
 
-      setValidatedUsers(finalList);
+      setValidatedUsers(enriched);
     });
 
     return () => unsub();
   }, []);
 
-  /* -------------------------------------------
-     DATE FORMATTER
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    DATE FORMATTER
+  --------------------------------------------------- */
   const fmtDate = (ts) => {
     if (!ts) return "—";
     const date = ts.seconds ? new Date(ts.seconds * 1000) : new Date(ts);
-    return date.toLocaleString("en-US", {
-      month: "short",
-      day: "numeric",
-      year: "numeric",
-      hour: "numeric",
-      minute: "2-digit",
-      hour12: true,
-    });
+
+    try {
+      return new Intl.DateTimeFormat("en-PH", {
+        month: "long",
+        day: "numeric",
+        year: "numeric",
+        hour: "numeric",
+        minute: "2-digit",
+        hour12: true,
+        timeZone: "Asia/Manila",
+      }).format(date);
+    } catch {
+      return date.toLocaleString();
+    }
   };
 
-  /* -------------------------------------------
-     SEARCH + EVENT FILTER
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    SEARCH & EVENT FILTER
+  --------------------------------------------------- */
   useEffect(() => {
     let results = validatedUsers;
 
@@ -179,9 +187,9 @@ export default function Validated() {
 
   const count = useMemo(() => filtered.length, [filtered]);
 
-  /* -------------------------------------------
-     DROPDOWN OPTIONS
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    EVENT DROPDOWN OPTIONS
+  --------------------------------------------------- */
   const eventOptions = [];
 
   if (currentEvent) {
@@ -200,9 +208,9 @@ export default function Validated() {
     }
   });
 
-  /* -------------------------------------------
-     UI
-  ------------------------------------------- */
+  /* ---------------------------------------------------
+    UI
+  --------------------------------------------------- */
   return (
     <div className="flex h-screen bg-gray-100 font-poppins">
       <Sidebar />
@@ -213,6 +221,7 @@ export default function Validated() {
           <h1 className="text-3xl font-semibold text-gray-800">
             Present Students
           </h1>
+
           <p className="text-green-600 font-semibold text-lg">
             Total: <span className="text-gray-800">{count}</span>
           </p>
@@ -220,7 +229,7 @@ export default function Validated() {
 
         {/* FILTERS */}
         <div className="flex flex-col md:flex-row md:items-center md:gap-4 mb-6">
-          {/* EVENT DROPDOWN */}
+          {/* EVENT SELECT */}
           <select
             value={selectedEvent}
             onChange={(e) => setSelectedEvent(e.target.value)}
@@ -266,12 +275,9 @@ export default function Validated() {
             <tbody>
               {filtered.length > 0 ? (
                 filtered.map((u) => (
-                  <tr
-                    key={u.id}
-                    className="border-t hover:bg-gray-50 transition"
-                  >
+                  <tr key={u.id} className="border-t hover:bg-gray-50">
                     {selectedEvent === "All" && (
-                      <td className="px-6 py-3 text-sm text-gray-700">
+                      <td className="px-6 py-3 text-sm">
                         {events.find((e) => e.id === u.eventId)?.title || "—"}
                       </td>
                     )}
@@ -305,9 +311,10 @@ export default function Validated() {
         </div>
 
         <p className="text-xs text-gray-400 mt-4">
-          * Shows only the latest PRESENT status per student per event
-          (strictly validated). Students who became late, went away too long,
-          or lost connection beyond the limit will no longer appear here.
+          * Shows only students with a latest attendance status of
+          <strong> VALIDATED</strong>.  
+          Anyone marked Late, Away Too Long, or Connection Lost will not appear
+          here.
         </p>
       </div>
     </div>

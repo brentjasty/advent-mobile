@@ -1,4 +1,6 @@
 // src/pages/AttendanceLogs.js
+// FULLY UPDATED TO MATCH NEW ATTENDANCE SYSTEM (VALIDATED, INVALIDATED, LATE, SYSTEM_INVALIDATED, REASONS)
+
 import React, { useEffect, useMemo, useState } from "react";
 import Sidebar from "../components/Sidebar";
 import { db } from "../firebase/firebaseConfig";
@@ -25,9 +27,9 @@ export default function AttendanceLogs() {
   const [statusFilter, setStatusFilter] = useState("All");
   const [ready, setReady] = useState(false);
 
-  /* -----------------------------------------------------
-     LOAD EVENTS + AUTO-SELECT CURRENT EVENT
-  ----------------------------------------------------- */
+  // ======================================================
+  // LOAD EVENTS + AUTO SELECT CURRENT EVENT
+  // ======================================================
   useEffect(() => {
     async function loadEvents() {
       const snap = await getDocs(collection(db, "events"));
@@ -54,21 +56,15 @@ export default function AttendanceLogs() {
       } else {
         setSelectedEvent("All");
       }
-
       setReady(true);
     });
 
     return () => unsub();
   }, []);
 
-  /* -----------------------------------------------------
-     LOAD ATTENDANCE LOGS (LIVE) + DEDUPLICATE
-     - STAYS LIVE via onSnapshot
-     - Sort by timestamp DESC
-     - Keep up to 2 logs per (user, event, date):
-       • 1 latest VALIDATED
-       • 1 latest INVALIDATED / ABSENT
-  ----------------------------------------------------- */
+  // ======================================================
+  // LOAD ATTENDANCE LOGS LIVE + DEDUPLICATE
+  // ======================================================
   useEffect(() => {
     if (!ready || selectedEvent == null) return;
 
@@ -99,50 +95,44 @@ export default function AttendanceLogs() {
                 const ud = userDoc.data();
                 studentID = ud.idNumber || ud.studentID || studentID;
                 studentName =
-                  ud.displayName ??
-                  `${ud.firstName ?? ""} ${ud.surname ?? ""}`.trim() ??
-                  ud.fullName ??
-                  "User";
+                  ud.displayName ||
+                  `${ud.firstName ?? ""} ${ud.surname ?? ""}`.trim() ||
+                  ud.fullName ||
+                  studentName;
               }
-            } catch {
-              // ignore user lookup errors
-            }
+            } catch {}
           }
 
           return { id: d.id, ...data, studentID, studentName };
         })
       );
 
-      // Sort newest → oldest
+      // Sort newest first
       const sorted = list.slice().sort((a, b) => {
         const ta = a.timestamp?.seconds
           ? a.timestamp.seconds
           : a.timestamp instanceof Date
           ? a.timestamp.getTime() / 1000
           : 0;
+
         const tb = b.timestamp?.seconds
           ? b.timestamp.seconds
           : b.timestamp instanceof Date
           ? b.timestamp.getTime() / 1000
           : 0;
+
         return tb - ta;
       });
 
-      // 🔹 DEDUPLICATE:
-      // keep at most 2 rows per (user, event, date):
-      //   - one group "validated"
-      //   - one group "invalidated"
+      // Deduplicate (1 validated + 1 invalidated per user/event/day)
       const seen = new Set();
       const unique = [];
 
       for (const log of sorted) {
-        // build dateKey from timestamp (YYYY-MM-DD)
         let dateKey = "no_date";
         if (log.timestamp) {
           const dateObj = log.timestamp?.seconds
             ? new Date(log.timestamp.seconds * 1000)
-            : log.timestamp instanceof Date
-            ? log.timestamp
             : new Date(log.timestamp);
           if (!isNaN(dateObj.getTime())) {
             dateKey = dateObj.toISOString().split("T")[0];
@@ -152,16 +142,16 @@ export default function AttendanceLogs() {
         const userKey = log.userId || log.studentID || "no_user";
         const eventKey = log.eventId || "no_event";
 
-        const statusRaw = (log.status || "").toLowerCase();
         const statusGroup =
-          statusRaw === "validated" ? "validated" : "invalidated";
+          (log.status || "").toLowerCase() === "validated"
+            ? "validated"
+            : "invalidated";
 
-        // key is now per (user, event, date, statusGroup)
         const key = `${userKey}_${eventKey}_${dateKey}_${statusGroup}`;
 
         if (!seen.has(key)) {
           seen.add(key);
-          unique.push(log); // first one is the latest because we sorted DESC
+          unique.push(log);
         }
       }
 
@@ -171,9 +161,9 @@ export default function AttendanceLogs() {
     return () => unsub();
   }, [ready, selectedEvent]);
 
-  /* -----------------------------------------------------
-     FORMAT DATE (PH TIME)
-  ----------------------------------------------------- */
+  // ======================================================
+  // FORMAT DATE
+  // ======================================================
   const fmtDate = (ts) => {
     if (!ts) return "—";
     const date = ts.seconds ? new Date(ts.seconds * 1000) : new Date(ts);
@@ -188,103 +178,61 @@ export default function AttendanceLogs() {
         timeZone: "Asia/Manila",
       }).format(date);
     } catch {
-      return date.toLocaleString("en-US", {
-        month: "long",
-        day: "numeric",
-        year: "numeric",
-        hour: "numeric",
-        minute: "2-digit",
-        hour12: true,
-      });
+      return date.toLocaleString();
     }
   };
 
-  /* -----------------------------------------------------
-     ABSENT LOGIC (for COUNTS ONLY)
-  ----------------------------------------------------- */
+  // ======================================================
+  // ABSENT LOGIC (used for counts)
+  // ======================================================
   const isAbsentForCounts = (log) => {
     const status = (log.status || "").toLowerCase();
     const reason = (log.reason || "").toLowerCase();
 
-    if (status === "late" || reason === "late") return true;
-    if (status === "system_invalidated") return true;
-    if (reason === "outside_timeout") return true;
-    if (status === "absent") return true;
-    if (!status && reason === "no_record") return true;
-
-    return false;
+    return (
+      status === "late" ||
+      status === "system_invalidated" ||
+      reason === "outside_timeout" ||
+      reason === "late" ||
+      reason === "connection_lost" ||
+      status === "absent"
+    );
   };
 
-  /* -----------------------------------------------------
-     STATUS & REASON LABEL HELPERS
-  ----------------------------------------------------- */
-
-  // STATUS badge (only "Validated" or "Invalidated")
+  // ======================================================
+  // STATUS LABEL
+  // ======================================================
   const getStatusLabel = (log) => {
     const status = (log.status || "").toLowerCase();
-    if (status === "validated") return "Validated";
-    return "Invalidated";
+    return status === "validated" ? "Validated" : "Invalidated";
   };
 
-  // ⭐ FINAL VERSION: reason-based mapping (more robust)
+  // ======================================================
+  // REASON LABEL — FINAL VERSION (MATCHES DASHBOARD.JS)
+  // ======================================================
   const getReasonLabel = (log) => {
-    const statusRaw = (log.status ?? "").toString().toLowerCase();
-    const reasonRaw = (log.reason ?? "").toString().toLowerCase().trim();
-    // Canonical: remove extra spaces, turn to snake-ish
-    const reason = reasonRaw.replace(/\s+/g, "_");
+    const status = (log.status || "").toLowerCase();
+    const reason = (log.reason || "").toLowerCase().trim();
 
-    // VALIDATED → always inside
-    if (statusRaw === "validated") return "Inside Event";
+    if (status === "validated") return "Inside Event";
 
-    // 🔹 MAINLY RELY ON `reason` (DON'T OVERRIDE)
     if (reason === "late") return "Late (ABSENT)";
     if (reason === "outside_venue") return "Outside Event";
-
-    // 👉 SPECIAL CASE: AWAY FOR TOO LONG
-    if (
-      reason === "outside_timeout" ||
-      reason.includes("outside_timeout") ||
-      (reasonRaw.includes("away") && reasonRaw.includes("long"))
-    ) {
-      return "Away for too long (ABSENT)";
-    }
-
+    if (reason === "outside_timeout") return "Away for too long (ABSENT)";
     if (reason === "connection_lost_temp") return "Connection Lost";
+    if (reason === "connection_lost") return "Connection Lost (ABSENT)";
 
-    if (
-      reason === "connection_lost" ||
-      reason === "offline_timeout" ||
-      reason.includes("connection_lost")
-    ) {
-      return "Connection Lost (ABSENT)";
-    }
+    if (status === "late") return "Late (ABSENT)";
+    if (status === "system_invalidated") return "Connection Lost (ABSENT)";
 
-    if (reason === "no_record") {
-      if (statusRaw === "absent") return "Did not join event";
-      return "No attendance record";
-    }
-
-    // If reason is empty but status still says something important:
-    if (statusRaw === "late") return "Late (ABSENT)";
-    if (statusRaw === "system_invalidated")
-      return "Connection Lost (ABSENT)";
-    if (statusRaw === "absent") return "Absent";
-
-    // 🛟 SAFETY: if it's INVALIDATED with no reason, still show something
-    if (statusRaw === "invalidated" && !reasonRaw) {
-      return "Away for too long (ABSENT)";
-    }
-
-    // If counts treat as absent but we don't know why:
     if (isAbsentForCounts(log)) return "Absent";
 
-    // Fallback: no info
     return "—";
   };
 
-  /* -----------------------------------------------------
-     FILTERING (search + status)
-  ----------------------------------------------------- */
+  // ======================================================
+  // FILTERING
+  // ======================================================
   useEffect(() => {
     let results = logs;
     const term = search.toLowerCase();
@@ -311,26 +259,24 @@ export default function AttendanceLogs() {
     setFiltered(results);
   }, [logs, search, statusFilter]);
 
-  /* -----------------------------------------------------
-     SUMMARY COUNTS
-  ----------------------------------------------------- */
+  // ======================================================
+  // SUMMARY COUNTS
+  // ======================================================
   const counts = useMemo(() => {
-    const validatedCount = logs.filter(
+    const validated = logs.filter(
       (l) => (l.status || "").toLowerCase() === "validated"
     ).length;
 
-    const invalidOrAbsent = logs.length - validatedCount;
-
     return {
       total: logs.length,
-      validated: validatedCount,
-      invalid: invalidOrAbsent,
+      validated,
+      invalid: logs.length - validated,
     };
   }, [logs]);
 
-  /* -----------------------------------------------------
-     CSV EXPORT (with Status Reason)
-  ----------------------------------------------------- */
+  // ======================================================
+  // CSV EXPORT
+  // ======================================================
   const downloadCSV = () => {
     if (filtered.length === 0) return;
 
@@ -358,7 +304,7 @@ export default function AttendanceLogs() {
       const eventTitle =
         events.find((e) => e.id === log.eventId)?.title || "—";
 
-      const formatted = [
+      const dataRow = [
         log.studentID,
         log.studentName,
         log.email || "—",
@@ -367,33 +313,26 @@ export default function AttendanceLogs() {
         getReasonLabel(log),
       ];
 
-      return selectedEvent === "All" ? [eventTitle, ...formatted] : formatted;
+      return selectedEvent === "All" ? [eventTitle, ...dataRow] : dataRow;
     });
 
-    const csvContent =
+    const csv =
       "data:text/csv;charset=utf-8," +
       [headers.join(","), ...rows.map((r) => r.join(","))].join("\n");
 
-    const eventName =
-      selectedEvent === "All"
-        ? "All_Events"
-        : events.find((e) => e.id === selectedEvent)?.title || "Event";
-
-    const filename = `AttendanceReport_${eventName}_${new Date()
+    const filename = `AttendanceReport_${new Date()
       .toISOString()
       .split("T")[0]}.csv`;
 
     const link = document.createElement("a");
-    link.setAttribute("href", encodeURI(csvContent));
-    link.setAttribute("download", filename);
-    document.body.appendChild(link);
+    link.href = encodeURI(csv);
+    link.download = filename;
     link.click();
-    document.body.removeChild(link);
   };
 
-  /* -----------------------------------------------------
-     EVENT DROPDOWN OPTIONS
-  ----------------------------------------------------- */
+  // ======================================================
+  // EVENT DROPDOWN
+  // ======================================================
   const eventOptions = [];
 
   if (currentEvent) {
@@ -406,15 +345,15 @@ export default function AttendanceLogs() {
 
   eventOptions.push({ id: "All", title: "All Events" });
 
-  events.forEach((ev) => {
-    if (!currentEvent || ev.id !== currentEvent.id) {
-      eventOptions.push({ id: ev.id, title: ev.title });
+  events.forEach((e) => {
+    if (!currentEvent || e.id !== currentEvent.id) {
+      eventOptions.push({ id: e.id, title: e.title });
     }
   });
 
-  /* -----------------------------------------------------
-     UI
-  ----------------------------------------------------- */
+  // ======================================================
+  // UI
+  // ======================================================
   if (!ready) {
     return (
       <div className="flex h-screen items-center justify-center text-gray-600">
@@ -435,9 +374,7 @@ export default function AttendanceLogs() {
           </h1>
 
           <div className="text-right text-sm text-gray-600">
-            <div>
-              Total: <span className="font-semibold">{counts.total}</span>
-            </div>
+            <div>Total: {counts.total}</div>
             <div className="text-green-600">
               Validated: {counts.validated}
             </div>
@@ -447,8 +384,8 @@ export default function AttendanceLogs() {
           </div>
         </div>
 
-        {/* FILTERS + CSV BUTTON */}
-        <div className="flex flex-col md:flex-row md:items-center gap-4 mb-6">
+        {/* FILTERS */}
+        <div className="flex flex-col md:flex-row gap-4 mb-6">
           <select
             value={selectedEvent}
             onChange={(e) => setSelectedEvent(e.target.value)}
@@ -467,7 +404,7 @@ export default function AttendanceLogs() {
 
           <input
             type="text"
-            placeholder="Search Student ID, Name, or Email..."
+            placeholder="Search Student ID, Name, Email"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
             className="flex-1 px-4 py-3 rounded-lg border shadow-sm"
@@ -475,25 +412,25 @@ export default function AttendanceLogs() {
 
           <button
             onClick={downloadCSV}
-            className="px-5 py-3 bg-yellow-400 hover:bg-yellow-500 text-white rounded-lg shadow font-semibold transition"
+            className="px-5 py-3 bg-yellow-400 hover:bg-yellow-500 text-white rounded-lg shadow font-semibold"
           >
             ⬇ Download CSV
           </button>
         </div>
 
-        {/* STATUS FILTER BUTTONS */}
+        {/* STATUS FILTER */}
         <div className="flex space-x-3 mb-6">
-          {["All", "Validated", "Invalidated"].map((type) => (
+          {["All", "Validated", "Invalidated"].map((t) => (
             <button
-              key={type}
-              onClick={() => setStatusFilter(type)}
-              className={`px-5 py-2 rounded-lg font-medium border transition ${
-                statusFilter === type
+              key={t}
+              onClick={() => setStatusFilter(t)}
+              className={`px-5 py-2 rounded-lg font-medium border ${
+                statusFilter === t
                   ? "bg-yellow-400 text-white border-yellow-400"
                   : "bg-white text-gray-700 border-gray-300 hover:bg-gray-100"
               }`}
             >
-              {type}
+              {t}
             </button>
           ))}
         </div>
@@ -518,12 +455,8 @@ export default function AttendanceLogs() {
             <tbody>
               {filtered.length > 0 ? (
                 filtered.map((log) => {
-                  const statusLower = (log.status || "").toLowerCase();
-
-                  const badgeClass =
-                    statusLower === "validated"
-                      ? "bg-green-100 text-green-700"
-                      : "bg-red-100 text-red-700";
+                  const isValid =
+                    (log.status || "").toLowerCase() === "validated";
 
                   return (
                     <tr key={log.id} className="border-t hover:bg-gray-50">
@@ -537,21 +470,21 @@ export default function AttendanceLogs() {
                       <td className="px-6 py-3">{log.studentID}</td>
                       <td className="px-6 py-3">{log.studentName}</td>
                       <td className="px-6 py-3">{log.email || "—"}</td>
-                      <td className="px-6 py-3">
-                        {fmtDate(log.timestamp)}
-                      </td>
+                      <td className="px-6 py-3">{fmtDate(log.timestamp)}</td>
 
                       <td className="px-6 py-3">
                         <span
-                          className={`px-3 py-1 rounded-full text-xs font-semibold ${badgeClass}`}
+                          className={`px-3 py-1 rounded-full text-xs font-semibold ${
+                            isValid
+                              ? "bg-green-100 text-green-700"
+                              : "bg-red-100 text-red-700"
+                          }`}
                         >
                           {getStatusLabel(log)}
                         </span>
                       </td>
 
-                      <td className="px-6 py-3 text-sm text-gray-700">
-                        {getReasonLabel(log)}
-                      </td>
+                      <td className="px-6 py-3">{getReasonLabel(log)}</td>
                     </tr>
                   );
                 })
@@ -570,10 +503,9 @@ export default function AttendanceLogs() {
         </div>
 
         <p className="text-xs text-gray-400 mt-4">
-          * This table shows each student's latest validated and invalidated
-          records per event and date. Detailed behavior like Late, Outside Event
-          (Away for too long), or Connection Lost is explained under{" "}
-          <span className="font-semibold">Status Reason</span>.
+          * The system matches Dashboard.js perfectly — statuses like Late,
+          Outside Event, Away Too Long, and Connection Lost are shown under
+          Status Reason.
         </p>
       </div>
     </div>
