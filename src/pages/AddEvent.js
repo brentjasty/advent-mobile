@@ -444,27 +444,7 @@ function AddEvent() {
                     </div>
                   </div>
 
-                  {/* System Threshold - full width */}
-                  <div>
-                    <label className="block text-sm text-gray-600 mb-1">
-                      System Threshold (offline minutes)
-                    </label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={systemThreshold}
-                      onChange={(e) => setSystemThreshold(e.target.value)}
-                      className="w-full p-3 border border-gray-300 rounded-md"
-                      placeholder="e.g., 3"
-                      required
-                    />
-                    <p className="text-xs text-gray-500 mt-1">
-                      If the app detects that the device has{" "}
-                      <strong>no internet connection</strong> for more than
-                      this many minutes while the event is open, the system can
-                      flag their attendance as <strong>system invalidated</strong>.
-                    </p>
-                  </div>
+                  
 
                   {/* DESCRIPTION */}
                   <div>
